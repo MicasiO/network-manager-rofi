@@ -64,11 +64,67 @@ show_net_menu() {
 	local bssid=$1
 	local ssid=$2
 	echo -en "CONNECT|||${bssid}\0display\x1fConnect\n"
+	if nmcli con show "$ssid" > /dev/null 2>&1; then
+		echo -e "Forget"
+	fi
 }
 
 show_password_menu() {
 	local bssid=$1
 	echo -e "\0prompt\x1fPassword:"
+}
+
+connect_to_net() {
+	local selected_bssid=$1
+	local selected_ssid=$2
+	choice=$(show_net_menu "$selected_bssid" "$selected_ssid" | rofi -dmenu -i -markup-rows -p "$selected_ssid:")
+	if [[ -z "$choice" ]]; then
+		exit 0
+	fi
+			
+	case "$choice" in
+		"CONNECT|||"*)
+			security=$(nmcli -t -f BSSID,SSID,SECURITY,SIGNAL dev wifi list | grep "$selected_ssid" | cut -d: -f3 | head -1)
+			
+			if nmcli con show "$selected_ssid" > /dev/null 2>&1; then
+				output=$(nmcli dev wifi con "$selected_ssid" 2>&1)
+				if [[ $? -eq 0 ]]; then
+					notify-send "Connected to $selected_ssid"
+				else
+					notify-send "Connection failed" "$output"
+				fi
+			elif [[ "$security" == "--" ]] || [[ -z "$security" ]]; then
+				output=$(nmcli dev wifi con "$selected_ssid" 2>&1)
+				if [[ $? -eq 0 ]]; then
+					notify-send "Connected to $selected_ssid"
+				else
+					notify-send "Connection failed" "$output"
+				fi
+			else
+				password=$(rofi -dmenu -password -p "Password for $selected_ssid: " 2>/dev/null)
+				if [[ -n "$password" ]]; then
+					output=$(nmcli dev wifi con "$selected_ssid" password "$password" 2>&1)
+					if [[ $? -eq 0 ]]; then
+						notify-send "Connected to $selected_ssid"
+					else
+						if echo "$output" | grep -q "Secrets were required"; then
+							notify-send "Wrong password" "Failed to connect to $selected_ssid"
+							nmcli con delete "$selected_ssid" > /dev/null 2>&1
+						else
+							notify-send "Connection error" "$output"
+						fi
+					fi
+				else
+					notify-send "Connection cancelled"
+				fi
+			fi
+			exit 0
+		;;
+		"Forget")
+			nmcli con delete "$selected_ssid" > /dev/null 2>&1
+			notify-send "Connection deleted"
+			exit 0
+	esac					
 }
 
 while true; do
@@ -88,57 +144,16 @@ while true; do
 			nmcli radio wifi on > /dev/null 2>&1
 			;;
 		*"Refresh"*)
-			nmcli dev wifi list --rescan yes
+			nmcli dev wifi list --rescan yes > /dev/null 2>&1
+			notify-send "Refreshing..."
 			continue
 			;;
 		*)
 			IFS=' ' read -r selected_bssid selected_ssid_escaped <<< "$choice"
 			selected_ssid="${selected_ssid_escaped//_/ }"  
-			choice=$(show_net_menu "$selected_bssid" "$selected_ssid" | rofi -dmenu -i -markup-rows -p "$selected_ssid:")
-			
-			if [[ -z "$choice" ]]; then
-				exit 0
-			fi
-			
-			case "$choice" in
-				"CONNECT|||"*)
-					security=$(nmcli -t -f BSSID,SSID,SECURITY,SIGNAL dev wifi list | grep "$selected_ssid" | cut -d: -f3 | head -1)
-					
-					if nmcli con show "$selected_ssid" > /dev/null 2>&1; then
-						output=$(nmcli dev wifi con "$selected_ssid" 2>&1)
-						if [[ $? -eq 0 ]]; then
-							notify-send "Connected to $selected_ssid"
-						else
-							notify-send "Connection failed" "$output"
-						fi
-					elif [[ "$security" == "--" ]] || [[ -z "$security" ]]; then
-						output=$(nmcli dev wifi con "$selected_ssid" 2>&1)
-						if [[ $? -eq 0 ]]; then
-							notify-send "Connected to $selected_ssid"
-						else
-							notify-send "Connection failed" "$output"
-						fi
-					else
-						password=$(rofi -dmenu -password -p "Password for $selected_ssid: " 2>/dev/null)
-						if [[ -n "$password" ]]; then
-							output=$(nmcli dev wifi con "$selected_ssid" password "$password" 2>&1)
-							if [[ $? -eq 0 ]]; then
-								notify-send "Connected to $selected_ssid"
-							else
-								if echo "$output" | grep -q "Secrets were required"; then
-									notify-send "Wrong password" "Failed to connect to $selected_ssid"
-									nmcli con delete "$selected_ssid" > /dev/null 2>&1
-								else
-									notify-send "Connection error" "$output"
-								fi
-							fi
-						else
-							notify-send "Connection cancelled"
-						fi
-					fi
-					exit 0
-			;;
-			esac					
+
+			connect_to_net "$selected_bssid" "$selected_ssid"
+		;;
 		esac
 done
 
